@@ -1,0 +1,134 @@
+name: Build KosmicKrisp for iOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      mesa_ref:
+        description: 'Mesa tag, branch or commit (for example mesa-26.3.0)'
+        required: true
+        default: 'mesa-26.3.0'
+      mesa_repo:
+        description: 'Mesa git URL'
+        required: true
+        default: 'https://gitlab.freedesktop.org/mesa/mesa.git'
+      ios_version:
+        description: 'Minimum iOS version'
+        required: true
+        default: '26.0'
+
+jobs:
+  build-ios:
+    name: Build KosmicKrisp (${{ inputs.mesa_ref }})
+    runs-on: macos-26
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout builder
+        uses: actions/checkout@v4
+
+      - name: Download Mesa
+        run: |
+          git init mesa
+          cd mesa
+          git remote add origin "${{ inputs.mesa_repo }}"
+          git fetch --depth 1 origin "${{ inputs.mesa_ref }}"
+          git checkout --detach FETCH_HEAD
+          echo "Mesa $(cat VERSION) at $(git rev-parse HEAD)"
+
+      - name: Select Xcode
+        run: |
+          XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "${XCODE_APP}" ]; then
+            XCODE_APP="/Applications/Xcode.app"
+          fi
+          echo "Using ${XCODE_APP}"
+          sudo xcode-select -s "${XCODE_APP}/Contents/Developer"
+          SDK_VER="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "iPhoneOS SDK version: ${SDK_VER}"
+          if [ "${SDK_VER%%.*}" -lt 26 ]; then
+            echo "::error::iPhoneOS SDK ${SDK_VER} is too old, KosmicKrisp needs the iOS 26 SDK (Metal 4)."
+            exit 1
+          fi
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install build dependencies
+        run: |
+          export HOMEBREW_NO_INSTALL_CLEANUP=1
+          brew install --force-bottle llvm libclc spirv-llvm-translator spirv-tools pkg-config ninja cmake
+          echo "/opt/homebrew/opt/llvm/bin" >> $GITHUB_PATH
+          echo "/opt/homebrew/bin" >> $GITHUB_PATH
+          echo "PKG_CONFIG=/opt/homebrew/bin/pkg-config" >> $GITHUB_ENV
+          echo "PKG_CONFIG_PATH=/opt/homebrew/lib/pkgconfig:/opt/homebrew/share/pkgconfig:/opt/homebrew/opt/openssl/lib/pkgconfig:$PKG_CONFIG_PATH" >> $GITHUB_ENV
+          echo "CPPFLAGS=-I/opt/homebrew/opt/llvm/include" >> $GITHUB_ENV
+          echo "LDFLAGS=-L/opt/homebrew/opt/llvm/lib" >> $GITHUB_ENV
+          pip install --upgrade meson mako pyyaml packaging
+          /opt/homebrew/opt/llvm/bin/llvm-config --version
+          meson --version
+
+      - name: Build
+        run: |
+          chmod +x ./build_kosmickrisp_ios.sh
+          MESA_DIR="${GITHUB_WORKSPACE}/mesa" IOS_TARGET_VERSION="${{ inputs.ios_version }}" ./build_kosmickrisp_ios.sh
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kosmickrisp-build-logs
+          path: |
+            mesa/build-host-tools/meson-logs/
+            mesa/build-ios-arm64/meson-logs/
+            mesa/ninja-output.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Verify the dylib
+        run: |
+          DYLIB="mesa/build-ios-arm64/src/kosmickrisp/vulkan/libvulkan_kosmickrisp.dylib"
+          file "${DYLIB}"
+          otool -l "${DYLIB}" | grep -A 4 LC_BUILD_VERSION
+          PLATFORM="$(otool -l "${DYLIB}" | grep -A 1 LC_BUILD_VERSION | grep platform | awk '{print $2}')"
+          if [ "${PLATFORM}" != "2" ]; then
+            echo "::error::The dylib is not built for iOS (platform ${PLATFORM})."
+            exit 1
+          fi
+          nm -gU "${DYLIB}" > exports.txt
+          missing=0
+          for f in vkGetInstanceProcAddr vkCreateInstance vkEnumerateInstanceExtensionProperties vkEnumerateInstanceVersion; do
+            if ! grep -q " _${f}\$" exports.txt; then
+              echo "::error::Missing export: ${f}"
+              missing=1
+            fi
+          done
+          if [ "${missing}" = 1 ]; then exit 1; fi
+          echo "All needed exports are present"
+
+      - name: Prepare artifact
+        run: |
+          mkdir -p dist
+          DYLIB="mesa/build-ios-arm64/src/kosmickrisp/vulkan/libvulkan_kosmickrisp.dylib"
+          cp "${DYLIB}" dist/libvulkan.dylib
+          {
+            echo "Mesa ref:     ${{ inputs.mesa_ref }}"
+            echo "Mesa repo:    ${{ inputs.mesa_repo }}"
+            echo "Mesa version: $(cat mesa/VERSION)"
+            echo "Mesa commit:  $(git -C mesa rev-parse HEAD)"
+            echo "Minimum iOS:  ${{ inputs.ios_version }}"
+            echo "Built:        $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } > dist/BUILD_INFO.txt
+          cat dist/BUILD_INFO.txt
+
+      - name: Name the artifact
+        id: artifact
+        run: echo "name=KosmicKrisp-iOS-$(echo '${{ inputs.mesa_ref }}' | tr '/:' '--')" >> "$GITHUB_OUTPUT"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.artifact.outputs.name }}
+          path: dist/
+          retention-days: 30
