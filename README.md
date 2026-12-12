@@ -15,8 +15,10 @@ It downloads the Mesa version you choose, so nothing from Mesa is stored here.
 
 - Download the `kosmickrisp-build-logs` artifact from the failed run.
 - "kk_... not found in kk_instance.c" means the export patch in `build_kosmickrisp_ios.sh` needs updating for that Mesa version.
+- "expected code not found" from `ios_patches.py` means the same for the iOS source fixes.
 
 ## Files
 
 - `build_kosmickrisp_ios.sh`: builds the host tools, patches the exports, cross-compiles for iOS
+- `ios_patches.py`: small source fixes that upstream Mesa lacks for iOS (`mach_vm` calls, `displaySyncEnabled`)
 - `.github/workflows/build.yml`: runs the script on a GitHub macOS machine

@@ -131,6 +131,9 @@ else
     echo "    Core Vulkan symbols already defined in kk_instance.c."
 fi
 
+echo "==> [3b/7] Applying iOS compatibility patches..."
+python3 "${SCRIPT_DIR}/ios_patches.py" "${MESA_DIR}"
+
 if grep -q "'apple'" "${MESA_DIR}/meson.options" 2>/dev/null; then
     PLATFORM_FLAG="-Dplatforms=apple"
 else
